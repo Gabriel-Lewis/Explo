@@ -25,6 +25,11 @@ import (
 type DownloadClient struct {
 	Cfg         *cfg.DownloadConfig
 	Downloaders []Downloader
+	// staging is the folder releases are assembled in before they are
+	// published to the library. Empty means files go straight in.
+	staging string
+	// run is the staging folder of the monitor pass in progress.
+	run *stagingRun
 }
 
 type Downloader interface {

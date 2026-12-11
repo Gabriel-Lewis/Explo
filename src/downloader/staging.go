@@ -125,6 +125,7 @@ func recoverStaging(root, libraryRoot string) error {
 // publishRun publishes every top-level entry of a run folder into the
 // library, then removes the run folder if nothing was held back.
 func publishRun(runDir, libraryRoot string) error {
+	pruneEmpty(runDir)
 	entries, err := os.ReadDir(runDir)
 	if err != nil {
 		return err
@@ -143,4 +144,84 @@ func publishRun(runDir, libraryRoot string) error {
 		return nil
 	}
 	return os.Remove(runDir)
+}
+
+// stagingRun is one monitor pass's staging folder and the library folder
+// it publishes into. Paths inside dir mirror paths inside library.
+type stagingRun struct {
+	dir     string
+	library string
+}
+
+// publishStaged publishes one staged release folder to the matching place
+// in the library. It does nothing when staging is off.
+func (c *DownloadClient) publishStaged(stagedDir string) {
+	run := c.run
+	if run == nil {
+		return
+	}
+	rel, err := filepath.Rel(run.dir, stagedDir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		slog.Warn("release is not in the staging folder, leaving it", "dir", stagedDir)
+		return
+	}
+	if rel == "." {
+		// No path template: tracks sit directly in the run folder.
+		if err := publishRun(run.dir, run.library); err != nil {
+			slog.Error("couldn't publish staged tracks", "err", err)
+		}
+		return
+	}
+	conflicts, err := publish(stagedDir, filepath.Join(run.library, rel))
+	if err != nil {
+		slog.Error("couldn't publish staged release", "dir", stagedDir, "err", err)
+		return
+	}
+	if conflicts > 0 {
+		slog.Warn("some files were already in the library and were left in staging", "count", conflicts, "dir", stagedDir)
+		return
+	}
+	slog.Info("published release to the library", "dir", filepath.Join(run.library, rel))
+	removeEmptyParents(filepath.Dir(stagedDir), run.dir)
+}
+
+// finishRun publishes whatever is still staged when a monitor pass ends,
+// including releases it gave up waiting on, so nothing is stranded.
+func (c *DownloadClient) finishRun() {
+	run := c.run
+	c.run = nil
+	if run == nil {
+		return
+	}
+	if _, err := os.Stat(run.dir); errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err := publishRun(run.dir, run.library); err != nil {
+		slog.Error("couldn't publish staged releases", "staging", run.dir, "err", err)
+	}
+}
+
+// removeEmptyParents removes dir and its empty parents up to, not
+// including, stop.
+func removeEmptyParents(dir, stop string) {
+	for dir != stop && strings.HasPrefix(dir, stop+string(filepath.Separator)) {
+		if os.Remove(dir) != nil {
+			return
+		}
+		dir = filepath.Dir(dir)
+	}
+}
+
+// pruneEmpty removes empty folders below root, deepest first.
+func pruneEmpty(root string) {
+	var dirs []string
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() && p != root {
+			dirs = append(dirs, p)
+		}
+		return nil
+	})
+	for i := len(dirs) - 1; i >= 0; i-- {
+		_ = os.Remove(dirs[i]) // fails, harmlessly, when not empty
+	}
 }

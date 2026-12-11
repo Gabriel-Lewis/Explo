@@ -87,6 +87,16 @@ func (c *DownloadClient) MonitorDownloads(tracks []*models.Track, m Monitor) err
 	if err != nil {
 		return err
 	}
+	if c.staging != "" && monCfg.MigrateDownload {
+		// Finished files collect in a staging folder laid out like the
+		// library, and each release is published once it is complete.
+		c.run = &stagingRun{
+			dir:     filepath.Join(c.staging, fmt.Sprintf("%s-%d", monCfg.Service, time.Now().UnixNano())),
+			library: monCfg.ToDir,
+		}
+		monCfg.ToDir = c.run.dir
+		defer c.finishRun()
+	}
 
 	ticker := time.NewTicker(monCfg.CheckInterval)
 
@@ -294,7 +304,9 @@ func (c *DownloadClient) trackAlbum(pending map[string]*pendingAlbum, key string
 		pending[key] = album
 		slog.Info("[monitor] waiting for the rest of the release", "service", monCfg.Service,
 			"album", album.track.Album, "files", remaining)
+		return
 	}
+	c.publishStaged(album.destDir)
 }
 
 // migrateAlbum moves whatever of one release has finished, returning how many
@@ -324,6 +336,7 @@ func (c *DownloadClient) migratePendingAlbums(pending map[string]*pendingAlbum, 
 				slog.Debug("couldn't clean up release directory", "context", err.Error())
 			}
 			slog.Info("[monitor] release fully migrated", "service", monCfg.Service, "album", album.track.Album)
+			c.publishStaged(album.destDir)
 			continue
 		}
 
@@ -337,6 +350,7 @@ func (c *DownloadClient) migratePendingAlbums(pending map[string]*pendingAlbum, 
 			delete(pending, key)
 			slog.Warn("[monitor] giving up on the rest of the release", "service", monCfg.Service,
 				"album", album.track.Album, "files left in place", remaining, "stalled", stalled)
+			c.publishStaged(album.destDir)
 		}
 	}
 }
