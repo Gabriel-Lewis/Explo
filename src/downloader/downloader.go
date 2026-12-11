@@ -415,7 +415,10 @@ func moveFile(srcFile, dstFile string, keepPermissions bool) error {
 	if err := os.MkdirAll(filepath.Dir(dstFile), 0755); err != nil {
 		return fmt.Errorf("couldn't create directory for file: %w", err)
 	}
-    out, err := os.Create(dstFile)
+    // Copy under a temporary name and rename once complete, so the file
+    // never sits in the library truncated under its real name.
+    part := dstFile + partSuffix
+    out, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
     if err != nil {
         return fmt.Errorf("couldn't create destination file: %w", err)
     }
@@ -424,6 +427,7 @@ func moveFile(srcFile, dstFile string, keepPermissions bool) error {
         if closeErr := out.Close(); closeErr != nil {
         	slog.Warn("failed to close destination file", "err", closeErr)
     	}
+        os.Remove(part)
         return fmt.Errorf("copy failed: %w", err)
     }
 
@@ -431,22 +435,36 @@ func moveFile(srcFile, dstFile string, keepPermissions bool) error {
         if closeErr := out.Close(); closeErr != nil {
         	slog.Warn("failed to close destination file", "err", closeErr)
     	}
+        os.Remove(part)
         return fmt.Errorf("sync failed: %w", err)
     }
 
     if err := out.Close(); err != nil {
+        os.Remove(part)
         return fmt.Errorf("failed to close destination file: %w", err)
     }
 
     if keepPermissions {
         info, err := os.Stat(srcFile)
         if err != nil {
+            os.Remove(part)
             return fmt.Errorf("stat error: %w", err)
         }
 
-        if err := os.Chmod(dstFile, info.Mode()); err != nil {
+        if err := os.Chmod(part, info.Mode()); err != nil {
+            os.Remove(part)
             return fmt.Errorf("chmod failed: %w", err)
         }
+    }
+
+    beforeCommit(part, dstFile)
+    if _, err := os.Lstat(dstFile); err == nil {
+        os.Remove(part)
+        return fmt.Errorf("destination already exists, refusing to overwrite: %s", dstFile)
+    }
+    if err := os.Rename(part, dstFile); err != nil {
+        os.Remove(part)
+        return fmt.Errorf("couldn't move finished copy into place: %w", err)
     }
 
     return os.Remove(srcFile)
