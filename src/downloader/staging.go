@@ -1,6 +1,8 @@
 package downloader
 
 import (
+	"crypto/sha1"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -9,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // partSuffix marks a file still being copied. Plex ignores the extension,
@@ -90,8 +93,51 @@ func publish(src, dst string) (int, error) {
 	return conflicts, nil
 }
 
-// recoverStaging finishes what an interrupted run left behind: half-copied
-// files are deleted, and everything else in each run folder is published.
+// deviceCheck is sameDevice, replaceable in tests.
+var deviceCheck = sameDevice
+
+// prepareStaging turns staging on when the staging folder shares a disk
+// with the library, so publishing is a rename, and finishes anything an
+// interrupted run left there. Otherwise files go straight to the library.
+func (c *DownloadClient) prepareStaging() {
+	c.staging = ""
+	if !c.Cfg.Slskd.MigrateDL && !c.Cfg.Lidarr.MigrateDL {
+		return // nothing is moved into the library by the monitor
+	}
+	library := filepath.Clean(c.Cfg.DownloadDir)
+	root := stagingRoot(library, c.Cfg.StagingDir)
+	for _, d := range []string{library, root} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			slog.Warn("staging off: couldn't create folder", "dir", d, "err", err)
+			return
+		}
+	}
+	same, err := deviceCheck(root, library)
+	if err != nil || !same {
+		slog.Warn("staging off: staging folder isn't on the same disk as the library, so tracks will appear one at a time",
+			"staging", root, "library", library, "err", err)
+		return
+	}
+	if err := recoverStaging(root, library); err != nil {
+		slog.Warn("couldn't recover staged releases from an earlier run", "staging", root, "err", err)
+	}
+	c.staging = root
+}
+
+// runName names a monitor pass's staging folder. The library tag lets
+// recovery publish a leftover run back to the library it was meant for.
+func runName(service, library string) string {
+	return fmt.Sprintf("%s-%s-%d", service, libraryTag(library), time.Now().UnixNano())
+}
+
+func libraryTag(library string) string {
+	sum := sha1.Sum([]byte(filepath.Clean(library)))
+	return hex.EncodeToString(sum[:4])
+}
+
+// recoverStaging finishes what an interrupted run for this library left
+// behind: half-copied files are deleted, and everything else in each of its
+// run folders is published. Other libraries' runs are left alone.
 func recoverStaging(root, libraryRoot string) error {
 	runs, err := os.ReadDir(root)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -100,8 +146,9 @@ func recoverStaging(root, libraryRoot string) error {
 	if err != nil {
 		return err
 	}
+	tag := "-" + libraryTag(libraryRoot) + "-"
 	for _, run := range runs {
-		if !run.IsDir() {
+		if !run.IsDir() || !strings.Contains(run.Name(), tag) {
 			continue
 		}
 		runDir := filepath.Join(root, run.Name())

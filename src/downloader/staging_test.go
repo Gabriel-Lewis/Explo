@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	cfg "explo/src/config"
 )
 
 // Plex scans the library as soon as anything changes in it, so a track
@@ -112,8 +114,9 @@ func TestRecoverStaging_DropsPartAndPublishesRest(t *testing.T) {
 	dir := t.TempDir()
 	root := filepath.Join(dir, ".explo-staging")
 	lib := filepath.Join(dir, "lib")
-	writeTestFile(t, filepath.Join(root, "run-1", "Artist", "Album", "01.flac"), "done")
-	writeTestFile(t, filepath.Join(root, "run-1", "Artist", "Album", "02.flac"+partSuffix), "half")
+	run1 := runName("slskd", lib)
+	writeTestFile(t, filepath.Join(root, run1, "Artist", "Album", "01.flac"), "done")
+	writeTestFile(t, filepath.Join(root, run1, "Artist", "Album", "02.flac"+partSuffix), "half")
 
 	if err := recoverStaging(root, lib); err != nil {
 		t.Fatal(err)
@@ -123,7 +126,7 @@ func TestRecoverStaging_DropsPartAndPublishesRest(t *testing.T) {
 	}
 	for _, p := range []string{
 		filepath.Join(lib, "Artist", "Album", "02.flac"+partSuffix),
-		filepath.Join(root, "run-1"),
+		filepath.Join(root, run1),
 	} {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Fatalf("%s should be gone: %v", p, err)
@@ -134,5 +137,71 @@ func TestRecoverStaging_DropsPartAndPublishesRest(t *testing.T) {
 func TestRecoverStaging_MissingRootIsFine(t *testing.T) {
 	if err := recoverStaging(filepath.Join(t.TempDir(), "nope"), t.TempDir()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRecoverStaging_LeavesOtherLibrariesRuns(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, ".explo-staging")
+	mine, other := filepath.Join(dir, "Weekly"), filepath.Join(dir, "Daily")
+	theirs := filepath.Join(root, runName("slskd", other), "Artist", "Album", "01.flac")
+	writeTestFile(t, theirs, "daily")
+
+	if err := recoverStaging(root, mine); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(theirs) || exists(filepath.Join(mine, "Artist")) {
+		t.Fatal("another library's staged release was published into this one")
+	}
+}
+
+func TestPrepareStaging_RecoversAndEnables(t *testing.T) {
+	base := t.TempDir()
+	lib := filepath.Join(base, "music", "my_music")
+	root := filepath.Join(base, "music", stagingDirName)
+	writeTestFile(t, filepath.Join(root, runName("slskd", lib), "A", "B", "01.flac"), "left over")
+
+	c := &DownloadClient{Cfg: &cfg.DownloadConfig{DownloadDir: lib + "/"}}
+	c.Cfg.Slskd.MigrateDL = true
+	c.prepareStaging()
+
+	if c.staging != root {
+		t.Fatalf("staging = %q, want %q", c.staging, root)
+	}
+	if !exists(filepath.Join(lib, "A", "B", "01.flac")) {
+		t.Fatal("leftover release not recovered")
+	}
+}
+
+func TestPrepareStaging_OffWhenNotOnTheLibraryDisk(t *testing.T) {
+	old := deviceCheck
+	deviceCheck = func(a, b string) (bool, error) { return false, nil }
+	defer func() { deviceCheck = old }()
+
+	c := &DownloadClient{Cfg: &cfg.DownloadConfig{DownloadDir: filepath.Join(t.TempDir(), "lib")}}
+	c.Cfg.Slskd.MigrateDL = true
+	c.prepareStaging()
+	if c.staging != "" {
+		t.Fatalf("staging on across disks: %q", c.staging)
+	}
+}
+
+func TestPrepareStaging_UsesStagingDirSetting(t *testing.T) {
+	base := t.TempDir()
+	c := &DownloadClient{Cfg: &cfg.DownloadConfig{DownloadDir: filepath.Join(base, "lib"), StagingDir: filepath.Join(base, "stage")}}
+	c.Cfg.Lidarr.MigrateDL = true
+	c.prepareStaging()
+	if c.staging != filepath.Join(base, "stage") {
+		t.Fatalf("staging = %q", c.staging)
+	}
+}
+
+func TestPrepareStaging_NothingWhenNoDownloaderMigrates(t *testing.T) {
+	base := t.TempDir()
+	c := &DownloadClient{Cfg: &cfg.DownloadConfig{DownloadDir: filepath.Join(base, "lib")}}
+	c.Cfg.Slskd.MigrateDL = false
+	c.prepareStaging()
+	if c.staging != "" || exists(filepath.Join(base, stagingDirName)) {
+		t.Fatal("staging set up although nothing is moved into the library")
 	}
 }

@@ -108,6 +108,10 @@ type SubsonicConfig struct {
 type DownloadConfig struct {
 	DownloadDir       string   `env:"DOWNLOAD_DIR" env-default:"/data/"`
 	PathTemplate	  string   `env:"PATH_TEMPLATE"`
+	// Where releases are assembled before they appear in the library. Must be
+	// on the same disk as DOWNLOAD_DIR. Empty means a .explo-staging folder
+	// next to DOWNLOAD_DIR.
+	StagingDir        string   `env:"STAGING_DIR"`
 	Youtube           Youtube
 	YoutubeMusic      YoutubeMusic
 	Slskd             Slskd

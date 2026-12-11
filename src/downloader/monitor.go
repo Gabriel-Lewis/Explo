@@ -91,7 +91,7 @@ func (c *DownloadClient) MonitorDownloads(tracks []*models.Track, m Monitor) err
 		// Finished files collect in a staging folder laid out like the
 		// library, and each release is published once it is complete.
 		c.run = &stagingRun{
-			dir:     filepath.Join(c.staging, fmt.Sprintf("%s-%d", monCfg.Service, time.Now().UnixNano())),
+			dir:     filepath.Join(c.staging, runName(monCfg.Service, monCfg.ToDir)),
 			library: monCfg.ToDir,
 		}
 		monCfg.ToDir = c.run.dir

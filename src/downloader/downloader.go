@@ -102,6 +102,8 @@ func (c *DownloadClient) StartDownload(tracks *[]*models.Track) {
 		}
 	}
 
+	c.prepareStaging()
+
 	for _, d := range c.Downloaders {
 		var g errgroup.Group
 		g.SetLimit(3)
