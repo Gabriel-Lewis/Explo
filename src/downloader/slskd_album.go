@@ -198,6 +198,9 @@ func (c Slskd) CollectAlbumFiles(track models.Track, results SearchResults) ([]F
 		if !findPrimary(dir, track) {
 			continue
 		}
+		// Before the trim, which refuses to act on repeated track numbers, and
+		// before scoring, where copies would pass for a fuller release.
+		c.collapseDuplicateTracks(dir)
 		// Before scoring, not after: a release still carrying its bonus discs
 		// would otherwise outscore the plain album on file count and win the
 		// comparison it should have lost.
