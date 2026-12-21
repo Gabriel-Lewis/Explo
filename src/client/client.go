@@ -212,6 +212,20 @@ func (c *Client) CheckTracks(tracks []*models.Track) error {
 	if err := c.API.SearchSongs(tracks); err != nil {
 		return fmt.Errorf("SearchSongs failed: %s", err.Error())
 	}
+
+	checker, ok := c.API.(ownedAlbumChecker)
+	if !ok {
+		return nil
+	}
+	for _, track := range tracks {
+		if track.Present {
+			continue
+		}
+		// Not knowing only costs a larger download, so it doesn't fail the run.
+		if err := checker.CheckOwnedAlbum(track); err != nil {
+			slog.Warn("couldn't check whether the album is already in the library", "context", err.Error())
+		}
+	}
 	return nil
 }
 
