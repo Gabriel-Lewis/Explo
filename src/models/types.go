@@ -21,6 +21,7 @@ type Track struct {
 	AlbumFiles                []string // Sibling files queued with File when album mode is on
 	Size                      int    // File size
 	Present                   bool   // is track present in the system or not
+	AlbumOwned                bool   // the library already has this track's album, so only the track itself is missing
 	Duration                  int    // Track duration in milliseconds (not available for every track)
 	CoverURL                  string // External cover art URL (Cover Art Archive), used at run-time to download art
 	CoverPath                 string // full Filesystem path to cover

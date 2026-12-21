@@ -138,8 +138,14 @@ func (c *Slskd) GetConf() (MonitorConfig, error) {
 
 var errNoRes = errors.New("no results found for query")
 
+// wantsAlbum reports whether the track's whole release should be fetched. An
+// album the library already has is not downloaded again for one missing track.
+func (c *Slskd) wantsAlbum(track *models.Track) bool {
+	return c.Cfg.AlbumMode && !track.AlbumOwned
+}
+
 func (c *Slskd) QueryTrack(track *models.Track) error {
-	if c.Cfg.AlbumMode {
+	if c.wantsAlbum(track) {
 		return c.queryAlbum(track)
 	}
 	return c.search(track, false)
@@ -197,7 +203,7 @@ func (c *Slskd) search(track *models.Track, albumMode bool) error {
 }
 
 func (c *Slskd) GetTrack(track *models.Track) error {
-	if c.Cfg.AlbumMode {
+	if c.wantsAlbum(track) {
 		switch state := c.releases.state(track); {
 		case state != nil && state.role == roleShared:
 			// Already queued as part of another track's release.
