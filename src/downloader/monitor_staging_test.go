@@ -146,8 +146,12 @@ func TestPublishRun_SkipsEmptyFolders(t *testing.T) {
 	base := t.TempDir()
 	runDir := filepath.Join(base, "run")
 	lib := filepath.Join(base, "lib")
-	os.MkdirAll(filepath.Join(runDir, "Ghost Artist", "Ghost Album"), 0o755)
-	os.MkdirAll(lib, 0o755)
+	if err := os.MkdirAll(filepath.Join(runDir, "Ghost Artist", "Ghost Album"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(lib, 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := publishRun(runDir, lib); err != nil {
 		t.Fatal(err)

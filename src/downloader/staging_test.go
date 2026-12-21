@@ -24,8 +24,12 @@ func TestStagingRoot_DefaultIsSiblingOfDownloadDir(t *testing.T) {
 func TestSameDevice_TrueForTwoFoldersOnOneDisk(t *testing.T) {
 	dir := t.TempDir()
 	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
-	os.Mkdir(a, 0755)
-	os.Mkdir(b, 0755)
+	if err := os.Mkdir(a, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(b, 0755); err != nil {
+		t.Fatal(err)
+	}
 	same, err := sameDevice(a, b)
 	if err != nil || !same {
 		t.Fatalf("sameDevice = %v, %v; want true", same, err)

@@ -391,6 +391,14 @@ func removeDirIfEmpty(dir string) error {
 	return nil
 }
 
+// removePart clears away a copy that didn't finish. A failure is only logged:
+// the caller is already returning the error that matters.
+func removePart(part string) {
+	if err := os.Remove(part); err != nil {
+		slog.Warn("failed to remove partial file", "file", part, "err", err)
+	}
+}
+
 func moveFile(srcFile, dstFile string, keepPermissions bool) error {
 	// Never truncate a file that is already where it belongs, and never
 	// erase an existing destination: os.Create below would zero the
@@ -434,7 +442,7 @@ func moveFile(srcFile, dstFile string, keepPermissions bool) error {
         if closeErr := out.Close(); closeErr != nil {
         	slog.Warn("failed to close destination file", "err", closeErr)
     	}
-        os.Remove(part)
+        removePart(part)
         return fmt.Errorf("copy failed: %w", err)
     }
 
@@ -442,35 +450,35 @@ func moveFile(srcFile, dstFile string, keepPermissions bool) error {
         if closeErr := out.Close(); closeErr != nil {
         	slog.Warn("failed to close destination file", "err", closeErr)
     	}
-        os.Remove(part)
+        removePart(part)
         return fmt.Errorf("sync failed: %w", err)
     }
 
     if err := out.Close(); err != nil {
-        os.Remove(part)
+        removePart(part)
         return fmt.Errorf("failed to close destination file: %w", err)
     }
 
     if keepPermissions {
         info, err := os.Stat(srcFile)
         if err != nil {
-            os.Remove(part)
+            removePart(part)
             return fmt.Errorf("stat error: %w", err)
         }
 
         if err := os.Chmod(part, info.Mode()); err != nil {
-            os.Remove(part)
+            removePart(part)
             return fmt.Errorf("chmod failed: %w", err)
         }
     }
 
     beforeCommit(part, dstFile)
     if _, err := os.Lstat(dstFile); err == nil {
-        os.Remove(part)
+        removePart(part)
         return fmt.Errorf("destination already exists, refusing to overwrite: %s", dstFile)
     }
     if err := os.Rename(part, dstFile); err != nil {
-        os.Remove(part)
+        removePart(part)
         return fmt.Errorf("couldn't move finished copy into place: %w", err)
     }
 
