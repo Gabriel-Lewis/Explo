@@ -25,6 +25,11 @@ import (
 type DownloadClient struct {
 	Cfg         *cfg.DownloadConfig
 	Downloaders []Downloader
+	// staging is the folder releases are assembled in before they are
+	// published to the library. Empty means files go straight in.
+	staging string
+	// run is the staging folder of the monitor pass in progress.
+	run *stagingRun
 }
 
 type Downloader interface {
@@ -96,6 +101,8 @@ func (c *DownloadClient) StartDownload(tracks *[]*models.Track) {
 			return
 		}
 	}
+
+	c.prepareStaging()
 
 	for _, d := range c.Downloaders {
 		var g errgroup.Group
@@ -384,6 +391,14 @@ func removeDirIfEmpty(dir string) error {
 	return nil
 }
 
+// removePart clears away a copy that didn't finish. A failure is only logged:
+// the caller is already returning the error that matters.
+func removePart(part string) {
+	if err := os.Remove(part); err != nil {
+		slog.Warn("failed to remove partial file", "file", part, "err", err)
+	}
+}
+
 func moveFile(srcFile, dstFile string, keepPermissions bool) error {
 	// Never truncate a file that is already where it belongs, and never
 	// erase an existing destination: os.Create below would zero the
@@ -415,7 +430,10 @@ func moveFile(srcFile, dstFile string, keepPermissions bool) error {
 	if err := os.MkdirAll(filepath.Dir(dstFile), 0755); err != nil {
 		return fmt.Errorf("couldn't create directory for file: %w", err)
 	}
-    out, err := os.Create(dstFile)
+    // Copy under a temporary name and rename once complete, so the file
+    // never sits in the library truncated under its real name.
+    part := dstFile + partSuffix
+    out, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
     if err != nil {
         return fmt.Errorf("couldn't create destination file: %w", err)
     }
@@ -424,6 +442,7 @@ func moveFile(srcFile, dstFile string, keepPermissions bool) error {
         if closeErr := out.Close(); closeErr != nil {
         	slog.Warn("failed to close destination file", "err", closeErr)
     	}
+        removePart(part)
         return fmt.Errorf("copy failed: %w", err)
     }
 
@@ -431,22 +450,36 @@ func moveFile(srcFile, dstFile string, keepPermissions bool) error {
         if closeErr := out.Close(); closeErr != nil {
         	slog.Warn("failed to close destination file", "err", closeErr)
     	}
+        removePart(part)
         return fmt.Errorf("sync failed: %w", err)
     }
 
     if err := out.Close(); err != nil {
+        removePart(part)
         return fmt.Errorf("failed to close destination file: %w", err)
     }
 
     if keepPermissions {
         info, err := os.Stat(srcFile)
         if err != nil {
+            removePart(part)
             return fmt.Errorf("stat error: %w", err)
         }
 
-        if err := os.Chmod(dstFile, info.Mode()); err != nil {
+        if err := os.Chmod(part, info.Mode()); err != nil {
+            removePart(part)
             return fmt.Errorf("chmod failed: %w", err)
         }
+    }
+
+    beforeCommit(part, dstFile)
+    if _, err := os.Lstat(dstFile); err == nil {
+        removePart(part)
+        return fmt.Errorf("destination already exists, refusing to overwrite: %s", dstFile)
+    }
+    if err := os.Rename(part, dstFile); err != nil {
+        removePart(part)
+        return fmt.Errorf("couldn't move finished copy into place: %w", err)
     }
 
     return os.Remove(srcFile)
