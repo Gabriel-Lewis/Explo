@@ -278,21 +278,28 @@ func main() {
 	// The old playlist stays up until its replacement has been created and
 	// updated: deleting it before refreshing or creating left no playlist
 	// behind when any of those steps failed (BUG-34).
-	var playlistErr error
+	if err := publishPlaylist(&cfg, client, tracks); err != nil {
+		slog.Error(err.Error(), "notify", true)
+		os.Exit(1)
+	}
+}
+
+func publishPlaylist(cfg *config.Config, c *client.Client, tracks []*models.Track) error {
+	var err error
 	if cfg.ReplacePlaylist {
-		playlistErr = client.ReplacePlaylist(tracks)
+		err = c.ReplacePlaylist(tracks)
 	} else {
-		playlistErr = client.CreatePlaylist(tracks)
+		err = c.CreatePlaylist(tracks)
 	}
-	if playlistErr != nil {
-		slog.Warn(playlistErr.Error())
-	} else {
-		slog.Info("playlist created successfully", "system", cfg.System, "playlistName", cfg.ClientCfg.PlaylistName, "notify", true)
-		uploadCustomPlaylistArtwork(&cfg, client)
-		if err := client.SharePlaylist(tracks); err != nil {
-			slog.Warn(err.Error())
-		}
+	if err != nil {
+		return err
 	}
+	slog.Info("playlist created successfully", "system", cfg.System, "playlistName", cfg.ClientCfg.PlaylistName, "notify", true)
+	uploadCustomPlaylistArtwork(cfg, c)
+	if err := c.SharePlaylist(tracks); err != nil {
+		slog.Warn(err.Error())
+	}
+	return nil
 }
 
 // uploadCustomPlaylistArtwork pushes a custom playlist's cached artwork to the music app
