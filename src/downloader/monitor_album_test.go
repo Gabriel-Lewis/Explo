@@ -65,13 +65,15 @@ func TestMigratePendingAlbums_RetriesUntilComplete(t *testing.T) {
 	monCfg := MonitorConfig{StallDuration: time.Hour, MaxDuration: 24 * time.Hour}
 
 	pending := map[string]*pendingAlbum{}
-	client.trackAlbum(pending, "key", &pendingAlbum{
+	if _, err := client.trackAlbum(pending, "key", &pendingAlbum{
 		track:      &models.Track{Album: "When We All Fall Asleep"},
 		trackDir:   trackDir,
 		destDir:    t.TempDir(),
 		startedAt:  time.Now(),
 		lastChange: time.Now(),
-	}, monCfg)
+	}, monCfg); err != nil {
+		t.Fatalf("trackAlbum: %v", err)
+	}
 
 	if len(pending) != 1 {
 		t.Fatal("release with outstanding files was not recorded for retry")
@@ -105,7 +107,9 @@ func TestMigratePendingAlbums_ProgressExtendsTheDeadline(t *testing.T) {
 		lastChange: start,
 	}
 	pending := map[string]*pendingAlbum{}
-	client.trackAlbum(pending, "key", album, monCfg)
+	if _, err := client.trackAlbum(pending, "key", album, monCfg); err != nil {
+		t.Fatalf("trackAlbum: %v", err)
+	}
 
 	// Well past the deadline, but a file lands on every pass.
 	client.migratePendingAlbums(pending, monCfg, start.Add(10*time.Minute))
@@ -132,13 +136,15 @@ func TestMigratePendingAlbums_GivesUpWhenStalled(t *testing.T) {
 	monCfg := MonitorConfig{StallDuration: time.Minute, MaxDuration: 24 * time.Hour}
 
 	pending := map[string]*pendingAlbum{}
-	client.trackAlbum(pending, "key", &pendingAlbum{
+	if _, err := client.trackAlbum(pending, "key", &pendingAlbum{
 		track:      &models.Track{Album: "When We All Fall Asleep"},
 		trackDir:   trackDir,
 		destDir:    t.TempDir(),
 		startedAt:  start,
 		lastChange: start,
-	}, monCfg)
+	}, monCfg); err != nil {
+		t.Fatalf("trackAlbum: %v", err)
+	}
 
 	client.migratePendingAlbums(pending, monCfg, start.Add(30*time.Second))
 	if len(pending) != 1 {
@@ -164,13 +170,15 @@ func TestMigratePendingAlbums_GivesUpPastTheMaxDuration(t *testing.T) {
 	monCfg := MonitorConfig{StallDuration: time.Hour, MaxDuration: time.Hour}
 
 	pending := map[string]*pendingAlbum{}
-	client.trackAlbum(pending, "key", &pendingAlbum{
+	if _, err := client.trackAlbum(pending, "key", &pendingAlbum{
 		track:      &models.Track{Album: "When We All Fall Asleep"},
 		trackDir:   t.TempDir(),
 		destDir:    t.TempDir(),
 		startedAt:  start,
 		lastChange: start,
-	}, monCfg)
+	}, monCfg); err != nil {
+		t.Fatalf("trackAlbum: %v", err)
+	}
 
 	client.migratePendingAlbums(pending, monCfg, start.Add(30*time.Minute))
 	if len(pending) != 1 {
@@ -189,11 +197,13 @@ func TestTrackAlbum_IgnoresReleasesWithNothingLeft(t *testing.T) {
 	client := newClient(t, &fakeMigrator{remaining: 0, perPass: 0})
 
 	pending := map[string]*pendingAlbum{}
-	client.trackAlbum(pending, "key", &pendingAlbum{
+	if _, err := client.trackAlbum(pending, "key", &pendingAlbum{
 		track:    &models.Track{Album: "Single"},
 		trackDir: t.TempDir(),
 		destDir:  t.TempDir(),
-	}, MonitorConfig{})
+	}, MonitorConfig{}); err != nil {
+		t.Fatalf("trackAlbum: %v", err)
+	}
 
 	if len(pending) != 0 {
 		t.Error("a release with no outstanding files was recorded for retry")

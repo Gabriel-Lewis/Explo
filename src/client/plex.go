@@ -775,10 +775,6 @@ func (c *Plex) getPlexMBID(ratingKey string) string {
 	return ""
 }
 
-func (c *Plex) addtoPlaylist(tracks []*models.Track) {
-	c.addTracksCounted(tracks)
-}
-
 // addTracksCounted adds tracks to c.Cfg.PlaylistID, logging failures, and
 // returns how many were added.
 func (c *Plex) addTracksCounted(tracks []*models.Track) int {

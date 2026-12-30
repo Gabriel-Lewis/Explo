@@ -107,9 +107,11 @@ func TestTrackAlbum_PublishesSingleTrackRightAway(t *testing.T) {
 
 	client := newClient(t, &fakeMigrator{})
 	client.run = run
-	client.trackAlbum(map[string]*pendingAlbum{}, "k", &pendingAlbum{
+	if _, err := client.trackAlbum(map[string]*pendingAlbum{}, "k", &pendingAlbum{
 		track: &models.Track{Album: "Album"}, trackDir: t.TempDir(), destDir: staged,
-	}, MonitorConfig{})
+	}, MonitorConfig{}); err != nil {
+		t.Fatalf("trackAlbum: %v", err)
+	}
 
 	if !exists(filepath.Join(run.library, "Artist", "Album", "01.flac")) {
 		t.Fatal("single track not published")
