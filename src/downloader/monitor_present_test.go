@@ -12,12 +12,16 @@ import (
 // moveStub completes every download immediately; its MoveDownload can be
 // made to fail.
 type moveStub struct {
-	conf    MonitorConfig
-	moveErr error
+	conf         MonitorConfig
+	moveErr      error
+	cleanupCalls int
 }
 
-func (s *moveStub) GetConf() (MonitorConfig, error)    { return s.conf, nil }
-func (s *moveStub) Cleanup(models.Track, string) error { return nil }
+func (s *moveStub) GetConf() (MonitorConfig, error) { return s.conf, nil }
+func (s *moveStub) Cleanup(models.Track, string) error {
+	s.cleanupCalls++
+	return nil
+}
 func (s *moveStub) MoveDownload(string, string, string, *models.Track) (string, error) {
 	if s.moveErr != nil {
 		return "", s.moveErr
@@ -69,6 +73,9 @@ func TestMonitorDownloads_FailedMoveDoesNotMarkPresent(t *testing.T) {
 
 	if track.Present {
 		t.Error("track marked Present even though the move failed; it would enter the playlist without existing")
+	}
+	if stub.cleanupCalls != 0 {
+		t.Errorf("Cleanup called %d times on failed move, want 0 to avoid deleting downloaded files", stub.cleanupCalls)
 	}
 }
 

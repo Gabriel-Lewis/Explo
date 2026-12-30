@@ -299,6 +299,9 @@ func (c *Jellyfin) UpdatePlaylist() error {
 	return nil
 }
 
+func (c *Jellyfin) PlaylistID() string      { return c.Cfg.PlaylistID }
+func (c *Jellyfin) SetPlaylistID(id string) { c.Cfg.PlaylistID = id }
+
 func (c *Jellyfin) DeletePlaylist() error {
 	// Without an ID this would DELETE /Items, which is every item rather than
 	// one playlist.

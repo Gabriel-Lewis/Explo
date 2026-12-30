@@ -107,9 +107,11 @@ func TestTrackAlbum_PublishesSingleTrackRightAway(t *testing.T) {
 
 	client := newClient(t, &fakeMigrator{})
 	client.run = run
-	client.trackAlbum(map[string]*pendingAlbum{}, "k", &pendingAlbum{
+	if _, err := client.trackAlbum(map[string]*pendingAlbum{}, "k", &pendingAlbum{
 		track: &models.Track{Album: "Album"}, trackDir: t.TempDir(), destDir: staged,
-	}, MonitorConfig{})
+	}, MonitorConfig{}); err != nil {
+		t.Fatalf("trackAlbum: %v", err)
+	}
 
 	if !exists(filepath.Join(run.library, "Artist", "Album", "01.flac")) {
 		t.Fatal("single track not published")
@@ -158,5 +160,88 @@ func TestPublishRun_SkipsEmptyFolders(t *testing.T) {
 	}
 	if exists(filepath.Join(lib, "Ghost Artist")) {
 		t.Error("an empty staged folder was published into the library")
+	}
+}
+
+type failingPublishStub struct {
+	monitorStub
+	cleanupCalls int
+	badDestDir   string
+}
+
+func (f *failingPublishStub) MoveDownload(srcDir, destDir, trackPath string, track *models.Track) (string, error) {
+	if _, err := f.monitorStub.MoveDownload(srcDir, destDir, trackPath, track); err != nil {
+		return "", err
+	}
+	return f.badDestDir, nil
+}
+
+func (f *failingPublishStub) Cleanup(models.Track, string) error {
+	f.cleanupCalls++
+	return nil
+}
+
+func TestMonitor_PublishFailureDoesNotMarkPresentOrCleanup(t *testing.T) {
+	fromDir, library, staging := stagedRun(t)
+	outside := t.TempDir()
+
+	stub := &failingPublishStub{
+		monitorStub: monitorStub{
+			cfg: MonitorConfig{
+				CheckInterval:   time.Millisecond,
+				StallDuration:   time.Hour,
+				MaxDuration:     24 * time.Hour,
+				MigrateDownload: true,
+				FromDir:         fromDir,
+				ToDir:           library,
+				Service:         "slskd",
+			},
+		},
+		badDestDir: outside,
+	}
+
+	track := &models.Track{ID: "t1", Album: "A", CleanTitle: "P", File: `release\primary.flac`}
+	client := &DownloadClient{Cfg: &cfg.DownloadConfig{}, Downloaders: []Downloader{stub}, staging: staging}
+	runStagedMonitor(t, client, stub, track)
+
+	if track.Present {
+		t.Error("track marked Present despite staging publication failure")
+	}
+	if stub.cleanupCalls != 0 {
+		t.Errorf("Cleanup called %d times after publish failure, want 0", stub.cleanupCalls)
+	}
+}
+
+func TestMonitor_StagedReleaseNotPresentUntilPublished(t *testing.T) {
+	fromDir, library, staging := stagedRun(t)
+	track := &models.Track{ID: "t1", Album: "A", CleanTitle: "P", File: `release\primary.flac`}
+
+	var presentWhileStaged bool
+	stub := &observingStub{monitorStub: monitorStub{
+		fakeMigrator: fakeMigrator{remaining: 2, perPass: 1},
+		cfg: MonitorConfig{
+			CheckInterval:   time.Millisecond,
+			StallDuration:   time.Hour,
+			MaxDuration:     24 * time.Hour,
+			MigrateDownload: true,
+			FromDir:         fromDir,
+			ToDir:           library,
+			Service:         "slskd",
+		},
+	}}
+	stub.onPass = func() {
+		if stub.remaining > 0 && track.Present {
+			presentWhileStaged = true
+		}
+	}
+
+	client := &DownloadClient{Cfg: &cfg.DownloadConfig{}, Downloaders: []Downloader{stub}, staging: staging}
+	runStagedMonitor(t, client, stub, track)
+
+	if presentWhileStaged {
+		t.Error("track was marked Present while still staged waiting on album siblings")
+	}
+	if !track.Present {
+		t.Error("track was not marked Present after staged release was published")
 	}
 }

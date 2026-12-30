@@ -248,6 +248,9 @@ func (c *Emby) UpdatePlaylist() error {
 	return nil
 }
 
+func (c *Emby) PlaylistID() string      { return c.Cfg.PlaylistID }
+func (c *Emby) SetPlaylistID(id string) { c.Cfg.PlaylistID = id }
+
 func (c *Emby) DeletePlaylist() error {
 	// Without an ID this would address the collection rather than one
 	// playlist (see the Jellyfin guard).

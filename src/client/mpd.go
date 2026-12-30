@@ -63,27 +63,49 @@ func (c *MPD) CheckRefreshState() bool {
 	return true
 }
 
+func (c *MPD) PlaylistID() string      { return c.Cfg.PlaylistID }
+func (c *MPD) SetPlaylistID(id string) { c.Cfg.PlaylistID = id }
+
 func (c *MPD) CreatePlaylist(tracks []*models.Track) error {
-	// O_APPEND doubled the playlist on every re-run and the handle was
-	// never closed. Start fresh each time like the other clients.
-	f, err := os.OpenFile(c.Cfg.PlaylistDir+c.Cfg.PlaylistName+".m3u", os.O_TRUNC|os.O_WRONLY|os.O_CREATE, 0666)
+	finalPath := c.Cfg.PlaylistDir + c.Cfg.PlaylistName + ".m3u"
+	dir := filepath.Dir(finalPath)
+
+	// Write to a temp file in the same directory and rename into place so an
+	// existing playlist is never truncated or lost on write failure.
+	tmp, err := os.CreateTemp(dir, ".explo-*.m3u.tmp")
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err := f.Close(); err != nil {
-			slog.Warn("failed to close playlist file", "err", err.Error())
-		}
-	}()
+	tmpPath := tmp.Name()
+	cleanup := func() {
+		_ = os.Remove(tmpPath)
+	}
 
+	var wrote int
 	for _, track := range tracks {
 		if track.Present {
-			_, err := f.Write([]byte(track.File+"\n"))
-			if err != nil {
-				slog.Warn(fmt.Sprintf("failed to write song to file: %s", err.Error()))
+			if _, err := tmp.Write([]byte(track.File + "\n")); err != nil {
+				_ = tmp.Close()
+				cleanup()
+				return fmt.Errorf("failed to write song to playlist: %w", err)
 			}
+			wrote++
 		}
 	}
+	if wrote == 0 {
+		_ = tmp.Close()
+		cleanup()
+		return fmt.Errorf("no present tracks to write to playlist %q", c.Cfg.PlaylistName)
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return fmt.Errorf("failed to close playlist file: %w", err)
+	}
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		cleanup()
+		return fmt.Errorf("failed to publish playlist file: %w", err)
+	}
+	c.Cfg.PlaylistID = finalPath
 	return nil
 }
 

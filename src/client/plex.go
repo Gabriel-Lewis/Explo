@@ -579,16 +579,28 @@ func (c *Plex) CreatePlaylist(tracks []*models.Track) error {
 	return nil
 }
 
+func (c *Plex) PlaylistID() string       { return c.Cfg.PlaylistID }
+func (c *Plex) SetPlaylistID(id string)  { c.Cfg.PlaylistID = id }
+
 // createPlaylistAs creates a playlist titled title as userClient, adds tracks
-// with userClient's token, and returns the new rating key.
+// with userClient's token, and returns the new rating key. If no tracks could
+// be added, the empty playlist is removed and an error is returned so callers
+// do not replace an existing playlist with an empty one.
 func (c *Plex) createPlaylistAs(userClient *Plex, title string, tracks []*models.Track) (string, error) {
-	if _, err := c.postPlaylistAs(userClient, title); err != nil {
+	newID, err := c.postPlaylistAs(userClient, title)
+	if err != nil {
 		return "", err
 	}
 
-	userClient.addtoPlaylist(tracks)
+	if userClient.addTracksCounted(tracks) == 0 {
+		if delErr := userClient.DeletePlaylist(); delErr != nil {
+			slog.Warn("failed to clean up empty playlist", "playlistID", newID, "err", delErr)
+		}
+		userClient.Cfg.PlaylistID = ""
+		return "", fmt.Errorf("no tracks added to playlist %q", title)
+	}
 
-	return userClient.Cfg.PlaylistID, nil
+	return newID, nil
 }
 
 // postPlaylistAs creates an empty playlist titled title as userClient, records
@@ -761,10 +773,6 @@ func (c *Plex) getPlexMBID(ratingKey string) string {
 	}
 }
 	return ""
-}
-
-func (c *Plex) addtoPlaylist(tracks []*models.Track) {
-	c.addTracksCounted(tracks)
 }
 
 // addTracksCounted adds tracks to c.Cfg.PlaylistID, logging failures, and

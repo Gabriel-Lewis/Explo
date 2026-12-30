@@ -40,6 +40,7 @@ type AlbumMetadata struct {
 	ReleaseGroupMBID string
 	ArtistMBID 		 string
 	Moved            bool
+	DestDir          string
 
 	Tracks  func()   []LidarrTrack
 	Files map[int]AlbumFile
@@ -496,9 +497,9 @@ func (c *Lidarr) GetDownloadStatus(tracks []*models.Track) (map[string]FileStatu
 	}
 	statuses := make(map[string]FileStatus)
 	queues, err := c.getQueue()
-		if err != nil {
-			slog.Warn("[lidarr] failed to check queue", "err", err)
-		}
+	if err != nil {
+		return nil, fmt.Errorf("[lidarr] failed to check queue: %w", err)
+	}
 
 	queueMap := make(map[string]LidarrQueueItem)
 
@@ -511,51 +512,52 @@ func (c *Lidarr) GetDownloadStatus(tracks []*models.Track) (map[string]FileStatu
 	// check for completed downloads and build map of tracks that might be in queue
 	for albumID, albumTracks := range albums {
 
-		history, err := c.getHistory(albumID)
-		if err != nil {
-			slog.Warn("[lidarr] failed to check download history", "err", err)
+		history, historyErr := c.getHistory(albumID)
+		if historyErr != nil {
+			slog.Warn("[lidarr] failed to check download history", "albumID", albumID, "err", historyErr)
 		}
 
-		
-		cache, ok := c.cachedAlbum(c.cacheKey(albumTracks[0]))
-		if !ok || cache == nil {
-			slog.Debug("[lidarr] album not cached, skipping history import", "album", albumTracks[0].Album)
-			continue
-		}
-		for _, r := range history.Records {
-			if r.Data.ImportedPath == "" {
-				continue
-			}
-			historyTrackID := strconv.Itoa(r.TrackID)
+		if historyErr == nil {
+			cache, ok := c.cachedAlbum(c.cacheKey(albumTracks[0]))
+			if !ok || cache == nil {
+				slog.Debug("[lidarr] album not cached, skipping history import", "album", albumTracks[0].Album)
+			} else {
+				for _, r := range history.Records {
+					if r.Data.ImportedPath == "" {
+						continue
+					}
+					historyTrackID := strconv.Itoa(r.TrackID)
 
-			c.CacheMu.Lock()
-			cache.Files[r.TrackID] = AlbumFile{
-				Path: r.Data.ImportedPath,
-				Track: r.Track}
-			c.CacheMu.Unlock()
+					c.CacheMu.Lock()
+					cache.Files[r.TrackID] = AlbumFile{
+						Path:  r.Data.ImportedPath,
+						Track: r.Track}
+					c.CacheMu.Unlock()
 
-			for _, track := range albumTracks {
-				if _, exists := statuses[track.ID]; exists {
-					continue
-				}
+					for _, track := range albumTracks {
+						if _, exists := statuses[track.ID]; exists {
+							continue
+						}
 
-				trackIDMatch := track.ID == historyTrackID
+						trackIDMatch := track.ID == historyTrackID
 
-				mbIDMatch :=
-					(track.MusicBrainzTrackID != "" &&
-						track.MusicBrainzTrackID == r.Track.ForeignRecordingID) ||
-					(track.MusicBrainzReleaseTrackID != "" &&
-						track.MusicBrainzReleaseTrackID == r.Track.ForeignTrackID)
+						mbIDMatch :=
+							(track.MusicBrainzTrackID != "" &&
+								track.MusicBrainzTrackID == r.Track.ForeignRecordingID) ||
+							(track.MusicBrainzReleaseTrackID != "" &&
+								track.MusicBrainzReleaseTrackID == r.Track.ForeignTrackID)
 
-				if (trackIDMatch || mbIDMatch) {
-					statuses[track.ID] = FileStatus{
-						ID:               track.ID,
-						Filename:         r.Data.ImportedPath,
-						State:            "Succeeded",
-						BytesTransferred: 1,
-						BytesRemaining:   0,
-						PercentComplete:  100,
-						QueueID:          "",
+						if trackIDMatch || mbIDMatch {
+							statuses[track.ID] = FileStatus{
+								ID:               track.ID,
+								Filename:         r.Data.ImportedPath,
+								State:            "Succeeded",
+								BytesTransferred: 1,
+								BytesRemaining:   0,
+								PercentComplete:  100,
+								QueueID:          "",
+							}
+						}
 					}
 				}
 			}
@@ -563,13 +565,29 @@ func (c *Lidarr) GetDownloadStatus(tracks []*models.Track) (map[string]FileStatu
 
 		record, ok := queueMap[albumID]
 		if !ok {
+			if historyErr != nil {
+				// History lookup failed and the album is not in the queue;
+				// preserve an unknown status so the monitor retries instead
+				// of treating the tracks as missing and skipping them.
+				for _, track := range albumTracks {
+					if _, e := statuses[track.ID]; e {
+						continue
+					}
+					statuses[track.ID] = FileStatus{
+						ID:            track.ID,
+						State:         unknownState,
+						PendingImport: true,
+					}
+				}
+			}
 			continue
 		}
 		for _, track := range albumTracks {
 			if _, e := statuses[track.ID]; e {
 				continue
 			}
-			// assign all tracks in an album the same state
+			// assign all tracks in an album the same state; queue items are
+			// never complete until Lidarr records an ImportedPath in history.
 			statuses[track.ID] = FileStatus{
 				ID:               track.ID,
 				State:            record.Status,
@@ -577,6 +595,7 @@ func (c *Lidarr) GetDownloadStatus(tracks []*models.Track) (map[string]FileStatu
 				BytesTransferred: int(record.Size - record.SizeLeft),
 				PercentComplete:  percent(record.Size, record.SizeLeft),
 				QueueID:          strconv.Itoa(record.ID),
+				PendingImport:    true,
 			}
 		}
 	}
@@ -747,7 +766,7 @@ func (c *Lidarr) deleteDownload(ID string) error {
 }
 
 func (c *Lidarr) Cleanup(track models.Track, queueID string) error {
-	if track.Present { // dont clear downloaded files from download client
+	if track.Present || queueID == "" { // dont clear downloaded files from download client
 		return nil
 	}
 	if err := c.deleteDownload(queueID); err != nil {
@@ -818,8 +837,12 @@ func (c *Lidarr) MoveDownload(srcDir, destDir, albumPath string, track *models.T
 		return "", fmt.Errorf("album not cached")
 	}
 	if album.Moved {
+		movedDir := album.DestDir
 		c.CacheMu.RUnlock()
-		return "", nil
+		if movedDir == "" {
+			return destDir, nil
+		}
+		return movedDir, nil
 	}
 
 	albumFiles := maps.Clone(album.Files)
@@ -831,6 +854,7 @@ func (c *Lidarr) MoveDownload(srcDir, destDir, albumPath string, track *models.T
 
 	slog.Info("moving album", "artist", track.MainArtist, "album", track.Album, "id", track.AlbumID)
 	var srcFile string
+	landedDir := destDir
 	for _, file := range albumFiles {
 		relPath, err := filepath.Rel(c.RootFolder.Path, file.Path)
 		if err != nil || relPath == ".." || strings.HasPrefix(relPath, ".."+string(os.PathSeparator)) {
@@ -842,15 +866,20 @@ func (c *Lidarr) MoveDownload(srcDir, destDir, albumPath string, track *models.T
 
 		albumTrack := c.addMetadatafromCache(albumMeta, file)
 
-		if _, err := moveTrack(srcFile, destDir, &albumTrack, c.Cfg.PathTemplate, c.Cfg.KeepPermissions); err != nil {
-        return "", fmt.Errorf("failed to move track: %w", err)
-    }
+		dir, err := moveTrack(srcFile, destDir, &albumTrack, c.Cfg.PathTemplate, c.Cfg.KeepPermissions)
+		if err != nil {
+			return "", fmt.Errorf("failed to move track: %w", err)
+		}
+		if dir != "" {
+			landedDir = dir
+		}
 	}
 	c.CacheMu.Lock()
 	album.Moved = true
+	album.DestDir = landedDir
 	c.CacheMu.Unlock()
 
-	return "", nil
+	return landedDir, nil
 }
 
 
