@@ -40,6 +40,7 @@ type AlbumMetadata struct {
 	ReleaseGroupMBID string
 	ArtistMBID 		 string
 	Moved            bool
+	DestDir          string
 
 	Tracks  func()   []LidarrTrack
 	Files map[int]AlbumFile
@@ -836,8 +837,12 @@ func (c *Lidarr) MoveDownload(srcDir, destDir, albumPath string, track *models.T
 		return "", fmt.Errorf("album not cached")
 	}
 	if album.Moved {
+		movedDir := album.DestDir
 		c.CacheMu.RUnlock()
-		return "", nil
+		if movedDir == "" {
+			return destDir, nil
+		}
+		return movedDir, nil
 	}
 
 	albumFiles := maps.Clone(album.Files)
@@ -849,6 +854,7 @@ func (c *Lidarr) MoveDownload(srcDir, destDir, albumPath string, track *models.T
 
 	slog.Info("moving album", "artist", track.MainArtist, "album", track.Album, "id", track.AlbumID)
 	var srcFile string
+	landedDir := destDir
 	for _, file := range albumFiles {
 		relPath, err := filepath.Rel(c.RootFolder.Path, file.Path)
 		if err != nil || relPath == ".." || strings.HasPrefix(relPath, ".."+string(os.PathSeparator)) {
@@ -860,15 +866,20 @@ func (c *Lidarr) MoveDownload(srcDir, destDir, albumPath string, track *models.T
 
 		albumTrack := c.addMetadatafromCache(albumMeta, file)
 
-		if _, err := moveTrack(srcFile, destDir, &albumTrack, c.Cfg.PathTemplate, c.Cfg.KeepPermissions); err != nil {
-        return "", fmt.Errorf("failed to move track: %w", err)
-    }
+		dir, err := moveTrack(srcFile, destDir, &albumTrack, c.Cfg.PathTemplate, c.Cfg.KeepPermissions)
+		if err != nil {
+			return "", fmt.Errorf("failed to move track: %w", err)
+		}
+		if dir != "" {
+			landedDir = dir
+		}
 	}
 	c.CacheMu.Lock()
 	album.Moved = true
+	album.DestDir = landedDir
 	c.CacheMu.Unlock()
 
-	return "", nil
+	return landedDir, nil
 }
 
 

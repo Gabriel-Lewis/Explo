@@ -78,6 +78,7 @@ type pendingAlbum struct {
 	track    *models.Track
 	trackDir string
 	destDir  string
+	queueID  string
 	// remaining is the count the migrator last reported. Progress is measured
 	// against this rather than against the migrator's own bookkeeping, so the
 	// deadline depends only on what the interface returns.
@@ -103,7 +104,7 @@ func (c *DownloadClient) MonitorDownloads(tracks []*models.Track, m Monitor) err
 			library: monCfg.ToDir,
 		}
 		monCfg.ToDir = c.run.dir
-		defer c.finishRun()
+		defer func() { _ = c.finishRun() }()
 	}
 
 	ticker := time.NewTicker(monCfg.CheckInterval)
@@ -139,7 +140,7 @@ func (c *DownloadClient) MonitorDownloads(tracks []*models.Track, m Monitor) err
 
 			key := fmt.Sprintf("%s|%s", track.ID, track.CleanTitle)
 
-			if track.Present || track.ID == "" || (progressMap[key] != nil && progressMap[key].Skipped) {
+			if track.Present || track.ID == "" || (progressMap[key] != nil && progressMap[key].Skipped) || pendingAlbums[key] != nil {
 				continue
 			}
 
@@ -192,13 +193,28 @@ func (c *DownloadClient) MonitorDownloads(tracks []*models.Track, m Monitor) err
 						continue
 					}
 					slog.Info("track moved successfully", "service", monCfg.Service)
-					c.trackAlbum(pendingAlbums, key, &pendingAlbum{
+					published, err := c.trackAlbum(pendingAlbums, key, &pendingAlbum{
 						track:      track,
 						trackDir:   filepath.Join(monCfg.FromDir, filePath),
 						destDir:    destDir,
+						queueID:    fileStatus.QueueID,
 						startedAt:  currentTime,
 						lastChange: currentTime,
 					}, monCfg)
+					if err != nil {
+						// Publication into the library failed: keep Present=false
+						// so another download provider can still attempt the track,
+						// and skip cleanup so files aren't lost.
+						slog.Error("error while publishing staged release, skipping track", "err", err)
+						tracker.Skipped = true
+						continue
+					}
+					if !published {
+						// Track is staged while waiting on album siblings; it will
+						// be marked Present and cleaned up once published.
+						delete(progressMap, key)
+						continue
+					}
 				}
 				track.Present = true
 				delete(progressMap, key)
@@ -248,7 +264,13 @@ func (c *DownloadClient) MonitorDownloads(tracks []*models.Track, m Monitor) err
 				continue
 			}
 		}
-		c.migratePendingAlbums(pendingAlbums, monCfg, time.Now().Local())
+		for _, album := range c.migratePendingAlbums(pendingAlbums, monCfg, time.Now().Local()) {
+			album.track.Present = true
+			successDownloads += 1
+			if err = m.Cleanup(*album.track, album.queueID); err != nil {
+				slog.Debug("cleanup failed", logging.RuntimeAttr(err.Error()))
+			}
+		}
 
 			// Exit condition: all tracks have been processed or skipped, and
 			// every release has finished being migrated
@@ -260,6 +282,16 @@ func (c *DownloadClient) MonitorDownloads(tracks []*models.Track, m Monitor) err
 		// Budget for this provider exhausted: abandon whatever is still in
 		// flight so the next service in DOWNLOAD_SERVICES gets a turn.
 		if monCfg.FallbackAfter > 0 && time.Since(phaseStart) > monCfg.FallbackAfter {
+			for key, album := range pendingAlbums {
+				delete(pendingAlbums, key)
+				if err := c.publishStaged(album.destDir); err == nil {
+					album.track.Present = true
+					successDownloads += 1
+					if err = m.Cleanup(*album.track, album.queueID); err != nil {
+						slog.Debug("cleanup failed", logging.RuntimeAttr(err.Error()))
+					}
+				}
+			}
 			abandoned := abandonUnresolved(tracks, statuses, progressMap, m)
 			slog.Info("[monitor] fallback threshold reached, moving on to the next download service",
 				"service", monCfg.Service, "threshold", monCfg.FallbackAfter,
@@ -309,17 +341,22 @@ func tracksProcessed(tracks []*models.Track, progressMap map[string]*DownloadMon
 	return true
 }
 // trackAlbum records a release for later migration, migrating whatever has
-// already finished. Releases with nothing left over are never recorded, so a
-// single-track download costs nothing.
-func (c *DownloadClient) trackAlbum(pending map[string]*pendingAlbum, key string, album *pendingAlbum, monCfg MonitorConfig) {
+// already finished. Releases with nothing left over are published immediately.
+// Returns published=true when the release has been published to the library,
+// published=false with err=nil when it is still staged waiting for siblings,
+// and a non-nil error if immediate publication failed.
+func (c *DownloadClient) trackAlbum(pending map[string]*pendingAlbum, key string, album *pendingAlbum, monCfg MonitorConfig) (bool, error) {
 	if remaining := c.migrateAlbum(album); remaining > 0 {
 		album.remaining = remaining
 		pending[key] = album
 		slog.Info("[monitor] waiting for the rest of the release", "service", monCfg.Service,
 			"album", album.track.Album, "files", remaining)
-		return
+		return false, nil
 	}
-	c.publishStaged(album.destDir)
+	if err := c.publishStaged(album.destDir); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // migrateAlbum moves whatever of one release has finished, returning how many
@@ -336,8 +373,9 @@ func (c *DownloadClient) migrateAlbum(album *pendingAlbum) int {
 // that stops making progress is abandoned on the same deadline a stalled track
 // is, and one that keeps trickling in is abandoned at the same maximum a track
 // is, so the monitor cannot be held open by a peer that has gone away or slowed
-// to a crawl.
-func (c *DownloadClient) migratePendingAlbums(pending map[string]*pendingAlbum, monCfg MonitorConfig, now time.Time) {
+// to a crawl. Returns the releases that were successfully published.
+func (c *DownloadClient) migratePendingAlbums(pending map[string]*pendingAlbum, monCfg MonitorConfig, now time.Time) []*pendingAlbum {
+	var published []*pendingAlbum
 	for key, album := range pending {
 		before := album.remaining
 		remaining := c.migrateAlbum(album)
@@ -349,7 +387,9 @@ func (c *DownloadClient) migratePendingAlbums(pending map[string]*pendingAlbum, 
 				slog.Debug("couldn't clean up release directory", "context", err.Error())
 			}
 			slog.Info("[monitor] release fully migrated", "service", monCfg.Service, "album", album.track.Album)
-			c.publishStaged(album.destDir)
+			if err := c.publishStaged(album.destDir); err == nil {
+				published = append(published, album)
+			}
 			continue
 		}
 
@@ -363,7 +403,10 @@ func (c *DownloadClient) migratePendingAlbums(pending map[string]*pendingAlbum, 
 			delete(pending, key)
 			slog.Warn("[monitor] giving up on the rest of the release", "service", monCfg.Service,
 				"album", album.track.Album, "files left in place", remaining, "stalled", stalled)
-			c.publishStaged(album.destDir)
+			if err := c.publishStaged(album.destDir); err == nil {
+				published = append(published, album)
+			}
 		}
 	}
+	return published
 }

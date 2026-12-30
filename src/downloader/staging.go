@@ -202,50 +202,54 @@ type stagingRun struct {
 
 // publishStaged publishes one staged release folder to the matching place
 // in the library. It does nothing when staging is off.
-func (c *DownloadClient) publishStaged(stagedDir string) {
+func (c *DownloadClient) publishStaged(stagedDir string) error {
 	run := c.run
 	if run == nil {
-		return
+		return nil
 	}
 	rel, err := filepath.Rel(run.dir, stagedDir)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		slog.Warn("release is not in the staging folder, leaving it", "dir", stagedDir)
-		return
+		return fmt.Errorf("staged release %q is outside staging folder %q", stagedDir, run.dir)
 	}
 	if rel == "." {
 		// No path template: tracks sit directly in the run folder.
 		if err := publishRun(run.dir, run.library); err != nil {
 			slog.Error("couldn't publish staged tracks", "err", err)
+			return err
 		}
-		return
+		return nil
 	}
 	conflicts, err := publish(stagedDir, filepath.Join(run.library, rel))
 	if err != nil {
 		slog.Error("couldn't publish staged release", "dir", stagedDir, "err", err)
-		return
+		return err
 	}
 	if conflicts > 0 {
 		slog.Warn("some files were already in the library and were left in staging", "count", conflicts, "dir", stagedDir)
-		return
+		return nil
 	}
 	slog.Info("published release to the library", "dir", filepath.Join(run.library, rel))
 	removeEmptyParents(filepath.Dir(stagedDir), run.dir)
+	return nil
 }
 
 // finishRun publishes whatever is still staged when a monitor pass ends,
 // including releases it gave up waiting on, so nothing is stranded.
-func (c *DownloadClient) finishRun() {
+func (c *DownloadClient) finishRun() error {
 	run := c.run
 	c.run = nil
 	if run == nil {
-		return
+		return nil
 	}
 	if _, err := os.Stat(run.dir); errors.Is(err, fs.ErrNotExist) {
-		return
+		return nil
 	}
 	if err := publishRun(run.dir, run.library); err != nil {
 		slog.Error("couldn't publish staged releases", "staging", run.dir, "err", err)
+		return err
 	}
+	return nil
 }
 
 // removeEmptyParents removes dir and its empty parents up to, not
