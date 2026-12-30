@@ -15,6 +15,10 @@ import (
 // downloads themselves keep going, and only the monitor loses sight of them.
 const maxPollFailures = 3
 
+// unknownState marks a track whose status could not be fetched due to a
+// transient provider API error, so the monitor retries instead of skipping it.
+const unknownState = "Unknown"
+
 type Monitor interface {
 	GetDownloadStatus([]*models.Track) (map[string]FileStatus, error)
 	GetConf() (MonitorConfig, error)

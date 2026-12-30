@@ -496,9 +496,9 @@ func (c *Lidarr) GetDownloadStatus(tracks []*models.Track) (map[string]FileStatu
 	}
 	statuses := make(map[string]FileStatus)
 	queues, err := c.getQueue()
-		if err != nil {
-			slog.Warn("[lidarr] failed to check queue", "err", err)
-		}
+	if err != nil {
+		return nil, fmt.Errorf("[lidarr] failed to check queue: %w", err)
+	}
 
 	queueMap := make(map[string]LidarrQueueItem)
 
@@ -511,51 +511,52 @@ func (c *Lidarr) GetDownloadStatus(tracks []*models.Track) (map[string]FileStatu
 	// check for completed downloads and build map of tracks that might be in queue
 	for albumID, albumTracks := range albums {
 
-		history, err := c.getHistory(albumID)
-		if err != nil {
-			slog.Warn("[lidarr] failed to check download history", "err", err)
+		history, historyErr := c.getHistory(albumID)
+		if historyErr != nil {
+			slog.Warn("[lidarr] failed to check download history", "albumID", albumID, "err", historyErr)
 		}
 
-		
-		cache, ok := c.cachedAlbum(c.cacheKey(albumTracks[0]))
-		if !ok || cache == nil {
-			slog.Debug("[lidarr] album not cached, skipping history import", "album", albumTracks[0].Album)
-			continue
-		}
-		for _, r := range history.Records {
-			if r.Data.ImportedPath == "" {
-				continue
-			}
-			historyTrackID := strconv.Itoa(r.TrackID)
+		if historyErr == nil {
+			cache, ok := c.cachedAlbum(c.cacheKey(albumTracks[0]))
+			if !ok || cache == nil {
+				slog.Debug("[lidarr] album not cached, skipping history import", "album", albumTracks[0].Album)
+			} else {
+				for _, r := range history.Records {
+					if r.Data.ImportedPath == "" {
+						continue
+					}
+					historyTrackID := strconv.Itoa(r.TrackID)
 
-			c.CacheMu.Lock()
-			cache.Files[r.TrackID] = AlbumFile{
-				Path: r.Data.ImportedPath,
-				Track: r.Track}
-			c.CacheMu.Unlock()
+					c.CacheMu.Lock()
+					cache.Files[r.TrackID] = AlbumFile{
+						Path:  r.Data.ImportedPath,
+						Track: r.Track}
+					c.CacheMu.Unlock()
 
-			for _, track := range albumTracks {
-				if _, exists := statuses[track.ID]; exists {
-					continue
-				}
+					for _, track := range albumTracks {
+						if _, exists := statuses[track.ID]; exists {
+							continue
+						}
 
-				trackIDMatch := track.ID == historyTrackID
+						trackIDMatch := track.ID == historyTrackID
 
-				mbIDMatch :=
-					(track.MusicBrainzTrackID != "" &&
-						track.MusicBrainzTrackID == r.Track.ForeignRecordingID) ||
-					(track.MusicBrainzReleaseTrackID != "" &&
-						track.MusicBrainzReleaseTrackID == r.Track.ForeignTrackID)
+						mbIDMatch :=
+							(track.MusicBrainzTrackID != "" &&
+								track.MusicBrainzTrackID == r.Track.ForeignRecordingID) ||
+							(track.MusicBrainzReleaseTrackID != "" &&
+								track.MusicBrainzReleaseTrackID == r.Track.ForeignTrackID)
 
-				if (trackIDMatch || mbIDMatch) {
-					statuses[track.ID] = FileStatus{
-						ID:               track.ID,
-						Filename:         r.Data.ImportedPath,
-						State:            "Succeeded",
-						BytesTransferred: 1,
-						BytesRemaining:   0,
-						PercentComplete:  100,
-						QueueID:          "",
+						if trackIDMatch || mbIDMatch {
+							statuses[track.ID] = FileStatus{
+								ID:               track.ID,
+								Filename:         r.Data.ImportedPath,
+								State:            "Succeeded",
+								BytesTransferred: 1,
+								BytesRemaining:   0,
+								PercentComplete:  100,
+								QueueID:          "",
+							}
+						}
 					}
 				}
 			}
@@ -563,6 +564,21 @@ func (c *Lidarr) GetDownloadStatus(tracks []*models.Track) (map[string]FileStatu
 
 		record, ok := queueMap[albumID]
 		if !ok {
+			if historyErr != nil {
+				// History lookup failed and the album is not in the queue;
+				// preserve an unknown status so the monitor retries instead
+				// of treating the tracks as missing and skipping them.
+				for _, track := range albumTracks {
+					if _, e := statuses[track.ID]; e {
+						continue
+					}
+					statuses[track.ID] = FileStatus{
+						ID:            track.ID,
+						State:         unknownState,
+						PendingImport: true,
+					}
+				}
+			}
 			continue
 		}
 		for _, track := range albumTracks {
