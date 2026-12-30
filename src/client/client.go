@@ -60,6 +60,14 @@ type APIClient interface {
 	DeletePlaylist() error
 }
 
+// playlistIDAccessor lets Client inspect and restore a backend's active
+// playlist ID during safe replacement so the previous playlist is only deleted
+// after the replacement is created and updated.
+type playlistIDAccessor interface {
+	PlaylistID() string
+	SetPlaylistID(string)
+}
+
 // uploadPlaylistArtwork POSTs raw image bytes to a music app's artwork endpoint.
 // Plex, Jellyfin, and Emby all accept the same format — POST + Content-Type: image/jpeg + raw body.
 // The only per-client difference is the URL path, which each caller builds before invoking.
@@ -230,6 +238,18 @@ func (c *Client) CheckTracks(tracks []*models.Track) error {
 }
 
 func (c *Client) CreatePlaylist(tracks []*models.Track) error {
+	return c.createPlaylist(tracks, false)
+}
+
+// ReplacePlaylist refreshes the library, matches tracks, creates and updates
+// the replacement playlist, and only then deletes the previous playlist with
+// the same name. If any step before deletion fails, the previous playlist is
+// left intact.
+func (c *Client) ReplacePlaylist(tracks []*models.Track) error {
+	return c.createPlaylist(tracks, true)
+}
+
+func (c *Client) createPlaylist(tracks []*models.Track, replace bool) error {
 	if c.System == "" {
 		return fmt.Errorf("could not get music system")
 	}
@@ -247,12 +267,41 @@ func (c *Client) CreatePlaylist(tracks []*models.Track) error {
 	if err := c.API.SearchSongs(tracks); err != nil { // search newly added songs
 		slog.Warn("SearchSongs failed", "context", err)
 	}
+
+	var oldID string
+	acc, hasAccessor := c.API.(playlistIDAccessor)
+	if replace && hasAccessor {
+		if err := c.API.SearchPlaylist(); err != nil {
+			slog.Warn("SearchPlaylist failed", "system", c.System, "err", err)
+		} else {
+			oldID = acc.PlaylistID()
+		}
+		acc.SetPlaylistID("")
+	}
+
 	if err := c.API.CreatePlaylist(tracks); err != nil {
+		if hasAccessor && oldID != "" {
+			acc.SetPlaylistID(oldID)
+		}
 		return fmt.Errorf("[%s] failed to create playlist: %s", c.System, err.Error())
+	}
+
+	var newID string
+	if hasAccessor {
+		newID = acc.PlaylistID()
 	}
 
 	if err := c.API.UpdatePlaylist(); err != nil {
 		return fmt.Errorf("[%s] failed to update playlist: %s", c.System, err.Error())
+	}
+
+	if replace && hasAccessor && oldID != "" && oldID != newID {
+		acc.SetPlaylistID(oldID)
+		if err := c.API.DeletePlaylist(); err != nil {
+			slog.Warn("failed to delete previous playlist after replacement",
+				"system", c.System, "oldID", oldID, "err", err, "notify", true)
+		}
+		acc.SetPlaylistID(newID)
 	}
 	return nil
 }

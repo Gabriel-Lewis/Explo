@@ -303,6 +303,9 @@ func (c *Subsonic) UpdatePlaylist() error {
 	return nil
 }
 
+func (c *Subsonic) PlaylistID() string      { return c.Cfg.PlaylistID }
+func (c *Subsonic) SetPlaylistID(id string) { c.Cfg.PlaylistID = id }
+
 func (c *Subsonic) DeletePlaylist() error {
 	if c.Cfg.PlaylistID == "" {
 		slog.Debug("no subsonic playlist to delete", "playlist", c.Cfg.PlaylistName)

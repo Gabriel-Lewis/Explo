@@ -37,3 +37,28 @@ func TestMPDCreatePlaylist_ReRunDoesNotDuplicate(t *testing.T) {
 		t.Errorf("playlist = %q, want each present track exactly once", data)
 	}
 }
+
+func TestMPDCreatePlaylist_PreservesExistingWhenNoTracksPresent(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "weekly.m3u")
+	if err := os.WriteFile(path, []byte("old.flac\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := testConfig("", "")
+	cfg.PlaylistDir = dir + string(os.PathSeparator)
+	cfg.PlaylistName = "weekly"
+	mpd := NewMPD(cfg)
+
+	if err := mpd.CreatePlaylist([]*models.Track{{File: "missing.flac", Present: false}}); err == nil {
+		t.Fatal("CreatePlaylist() = nil, want error when no tracks are present")
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "old.flac\n" {
+		t.Errorf("existing playlist was clobbered: got %q, want %q", data, "old.flac\n")
+	}
+}

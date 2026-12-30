@@ -275,18 +275,17 @@ func main() {
 		}
 	}
 
-	// The old playlist stays up until the replacement is ready: deleting it
-	// before the download left a hours-long gap with no playlist at all, and
-	// a failed run left nothing behind (BUG-34). A run that exits early now
-	// keeps the previous playlist untouched.
+	// The old playlist stays up until its replacement has been created and
+	// updated: deleting it before refreshing or creating left no playlist
+	// behind when any of those steps failed (BUG-34).
+	var playlistErr error
 	if cfg.ReplacePlaylist {
-		err := client.DeletePlaylist()
-		if err != nil {
-			slog.Warn(err.Error(), "notify", true)
-		}
+		playlistErr = client.ReplacePlaylist(tracks)
+	} else {
+		playlistErr = client.CreatePlaylist(tracks)
 	}
-	if err := client.CreatePlaylist(tracks); err != nil {
-		slog.Warn(err.Error())
+	if playlistErr != nil {
+		slog.Warn(playlistErr.Error())
 	} else {
 		slog.Info("playlist created successfully", "system", cfg.System, "playlistName", cfg.ClientCfg.PlaylistName, "notify", true)
 		uploadCustomPlaylistArtwork(&cfg, client)
