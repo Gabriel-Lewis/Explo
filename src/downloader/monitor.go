@@ -52,6 +52,10 @@ type FileStatus struct {
 	// normalize collapses every failure into "Errored", so without
 	// this the log can never say how a download failed.
 	RawState string `json:"rawState,omitempty"`
+	// PendingImport is true when the provider's download client may have
+	// finished transferring bytes (100% / 0 bytes remaining), but the
+	// provider has not yet confirmed import into its root folder.
+	PendingImport bool `json:"pendingImport,omitempty"`
 }
 
 // rawState prefers the provider's original status for log lines.
@@ -160,7 +164,12 @@ func (c *DownloadClient) MonitorDownloads(tracks []*models.Track, m Monitor) err
 			monitoredTime := currentTime.Sub(tracker.StartedAt)
 			expired := monCfg.MaxDuration > 0 && monitoredTime > monCfg.MaxDuration
 
-			if (fileStatus.BytesRemaining == 0 && fileStatus.BytesTransferred != 0) || fileStatus.PercentComplete == 100 || strings.Contains(fileStatus.State, "Succeeded") {
+			isComplete := !fileStatus.PendingImport &&
+				((fileStatus.BytesRemaining == 0 && fileStatus.BytesTransferred != 0) ||
+					fileStatus.PercentComplete == 100 ||
+					strings.Contains(fileStatus.State, "Succeeded"))
+
+			if isComplete {
 				track.File = fileStatus.Filename
 				slog.Info("[monitor] file downloaded successfully", "service", monCfg.Service, "file", track.File)
 				var filePath string
@@ -171,11 +180,11 @@ func (c *DownloadClient) MonitorDownloads(tracks []*models.Track, m Monitor) err
 						// The song never landed in the library, so it must
 						// not be marked Present or counted: before this,
 						// the playlist kept a track that never arrived.
+						// Avoid destructive Cleanup here: the files were
+						// already downloaded, so deleting them from the
+						// client would cause data loss.
 						slog.Error("error while moving file, skipping track", "err", err)
 						tracker.Skipped = true
-						if err = m.Cleanup(*track, fileStatus.QueueID); err != nil {
-							slog.Debug("cleanup failed", logging.RuntimeAttr(err.Error()))
-						}
 						continue
 					}
 					slog.Info("track moved successfully", "service", monCfg.Service)

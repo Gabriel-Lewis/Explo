@@ -569,7 +569,8 @@ func (c *Lidarr) GetDownloadStatus(tracks []*models.Track) (map[string]FileStatu
 			if _, e := statuses[track.ID]; e {
 				continue
 			}
-			// assign all tracks in an album the same state
+			// assign all tracks in an album the same state; queue items are
+			// never complete until Lidarr records an ImportedPath in history.
 			statuses[track.ID] = FileStatus{
 				ID:               track.ID,
 				State:            record.Status,
@@ -577,6 +578,7 @@ func (c *Lidarr) GetDownloadStatus(tracks []*models.Track) (map[string]FileStatu
 				BytesTransferred: int(record.Size - record.SizeLeft),
 				PercentComplete:  percent(record.Size, record.SizeLeft),
 				QueueID:          strconv.Itoa(record.ID),
+				PendingImport:    true,
 			}
 		}
 	}
@@ -747,7 +749,7 @@ func (c *Lidarr) deleteDownload(ID string) error {
 }
 
 func (c *Lidarr) Cleanup(track models.Track, queueID string) error {
-	if track.Present { // dont clear downloaded files from download client
+	if track.Present || queueID == "" { // dont clear downloaded files from download client
 		return nil
 	}
 	if err := c.deleteDownload(queueID); err != nil {
