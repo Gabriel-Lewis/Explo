@@ -543,11 +543,11 @@ func normalize(state string) string{
 
 func (c *Slskd) MoveDownload(srcDir, destDir, trackPath string, track *models.Track) (string, error) {
 	trackDir := filepath.Join(srcDir, trackPath)
+	srcFile := filepath.Join(trackDir, track.File)
 
 	if c.Cfg.RenameTrack { // Rename file to {title}-{artist} format
 		track.File = getFilename(track.CleanTitle, track.MainArtist) + filepath.Ext(track.File)
 	}
-	srcFile := filepath.Join(trackDir, track.File)
 	if c.Cfg.OverwriteMetadata {
 		metadata := util.BuildffmpegMetadata(*track)
 		if err := overwriteMetadata(metadata, srcFile); err != nil {
