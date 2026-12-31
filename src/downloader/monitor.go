@@ -210,9 +210,9 @@ func (c *DownloadClient) MonitorDownloads(tracks []*models.Track, m Monitor) err
 						continue
 					}
 					if !published {
-						// Track is staged while waiting on album siblings; it will
-						// be marked Present and cleaned up once published.
-						delete(progressMap, key)
+						// Album migration now owns cleanup. Keep the tracker skipped
+						// so fallback never cancels a completed but unpublished track.
+						tracker.Skipped = true
 						continue
 					}
 				}
