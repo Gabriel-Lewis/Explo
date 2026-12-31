@@ -269,11 +269,13 @@ func (c *Client) createPlaylist(tracks []*models.Track, replace bool) error {
 	}
 
 	var oldID string
+	var lookupSucceeded bool
 	acc, hasAccessor := c.API.(playlistIDAccessor)
 	if replace && hasAccessor {
 		if err := c.API.SearchPlaylist(); err != nil {
 			slog.Warn("SearchPlaylist failed", "system", c.System, "err", err)
 		} else {
+			lookupSucceeded = true
 			oldID = acc.PlaylistID()
 		}
 		acc.SetPlaylistID("")
@@ -292,7 +294,20 @@ func (c *Client) createPlaylist(tracks []*models.Track, replace bool) error {
 	}
 
 	if err := c.API.UpdatePlaylist(); err != nil {
-		return fmt.Errorf("[%s] failed to update playlist: %s", c.System, err.Error())
+		updateErr := fmt.Errorf("[%s] failed to update playlist: %w", c.System, err)
+		if lookupSucceeded && newID != oldID {
+			// Only the distinct replacement is disposable. Restore the active
+			// ID even if the server refuses to remove the failed replacement.
+			var deleteErr error
+			if newID != "" {
+				deleteErr = c.API.DeletePlaylist()
+			}
+			acc.SetPlaylistID(oldID)
+			if deleteErr != nil {
+				return fmt.Errorf("%w (failed to remove replacement %q: %w)", updateErr, newID, deleteErr)
+			}
+		}
+		return updateErr
 	}
 
 	if replace && hasAccessor && oldID != "" && oldID != newID {

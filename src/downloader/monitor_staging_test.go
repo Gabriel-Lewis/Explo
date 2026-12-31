@@ -182,6 +182,16 @@ func (f *failingPublishStub) Cleanup(models.Track, string) error {
 }
 
 func TestMonitor_PublishFailureDoesNotMarkPresentOrCleanup(t *testing.T) {
+	testPublishFailure(t, 0, 0)
+}
+
+func TestMonitor_FallbackPreservesUnpublishedAlbum(t *testing.T) {
+	// Leave siblings pending through the first tick so fallback publishes the album.
+	testPublishFailure(t, 3, time.Nanosecond)
+}
+
+func testPublishFailure(t *testing.T, remaining int, fallback time.Duration) {
+	t.Helper()
 	fromDir, library, staging := stagedRun(t)
 	outside := t.TempDir()
 
@@ -199,6 +209,8 @@ func TestMonitor_PublishFailureDoesNotMarkPresentOrCleanup(t *testing.T) {
 		},
 		badDestDir: outside,
 	}
+	stub.fakeMigrator = fakeMigrator{remaining: remaining, perPass: 1}
+	stub.cfg.FallbackAfter = fallback
 
 	track := &models.Track{ID: "t1", Album: "A", CleanTitle: "P", File: `release\primary.flac`}
 	client := &DownloadClient{Cfg: &cfg.DownloadConfig{}, Downloaders: []Downloader{stub}, staging: staging}

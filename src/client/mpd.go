@@ -1,6 +1,7 @@
 package client
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -72,11 +73,20 @@ func (c *MPD) CreatePlaylist(tracks []*models.Track) error {
 
 	// Write to a temp file in the same directory and rename into place so an
 	// existing playlist is never truncated or lost on write failure.
-	tmp, err := os.CreateTemp(dir, ".explo-*.m3u.tmp")
+	// New playlists use the process umask. Keep replacements private until
+	// the complete file is ready to take the original permissions.
+	mode := os.FileMode(0o666)
+	existing, err := os.Stat(finalPath)
+	if err == nil {
+		mode = 0o600
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("failed to inspect playlist: %w", err)
+	}
+	tmpPath := filepath.Join(dir, ".explo-"+rand.Text()+".m3u.tmp")
+	tmp, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 	if err != nil {
 		return err
 	}
-	tmpPath := tmp.Name()
 	cleanup := func() {
 		_ = os.Remove(tmpPath)
 	}
@@ -96,6 +106,13 @@ func (c *MPD) CreatePlaylist(tracks []*models.Track) error {
 		_ = tmp.Close()
 		cleanup()
 		return fmt.Errorf("no present tracks to write to playlist %q", c.Cfg.PlaylistName)
+	}
+	if existing != nil {
+		if err := tmp.Chmod(existing.Mode().Perm()); err != nil {
+			_ = tmp.Close()
+			cleanup()
+			return fmt.Errorf("failed to preserve playlist permissions: %w", err)
+		}
 	}
 	if err := tmp.Close(); err != nil {
 		cleanup()

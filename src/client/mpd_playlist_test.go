@@ -62,3 +62,30 @@ func TestMPDCreatePlaylist_PreservesExistingWhenNoTracksPresent(t *testing.T) {
 		t.Errorf("existing playlist was clobbered: got %q, want %q", data, "old.flac\n")
 	}
 }
+
+func TestMPDCreatePlaylist_PreservesPermissions(t *testing.T) {
+	for _, mode := range []os.FileMode{0o644, 0o640, 0o600} {
+		t.Run(mode.String(), func(t *testing.T) {
+			cfg := testConfig("", "")
+			cfg.PlaylistDir = t.TempDir() + string(os.PathSeparator)
+			cfg.PlaylistName = "weekly"
+			path := filepath.Join(cfg.PlaylistDir, "weekly.m3u")
+			if err := os.WriteFile(path, []byte("old.flac\n"), mode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(path, mode); err != nil {
+				t.Fatal(err)
+			}
+			if err := NewMPD(cfg).CreatePlaylist([]*models.Track{{File: "new.flac", Present: true}}); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != mode {
+				t.Errorf("playlist permissions = %o, want %o", got, mode)
+			}
+		})
+	}
+}

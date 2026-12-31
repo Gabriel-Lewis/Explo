@@ -1,6 +1,7 @@
 package client
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -115,8 +116,21 @@ func TestClientReplacePlaylist_KeepsOldOnUpdateFailure(t *testing.T) {
 	if err := c.ReplacePlaylist([]*models.Track{{ID: "1", Present: true}}); err == nil {
 		t.Fatal("ReplacePlaylist() = nil, want error on update failure")
 	}
+	if !reflect.DeepEqual(api.deletedIDs, []string{"new-2"}) {
+		t.Errorf("deleted %v, want only the failed replacement", api.deletedIDs)
+	}
+	if api.PlaylistID() != api.oldID {
+		t.Errorf("active playlist = %q, want %q", api.PlaylistID(), api.oldID)
+	}
+}
+
+func TestClientReplacePlaylist_UpdateFailureKeepsSameID(t *testing.T) {
+	api := &replaceStubAPI{oldID: "same", newID: "same", updateErr: fmt.Errorf("update failed")}
+	if err := newStubClient(api).ReplacePlaylist([]*models.Track{{ID: "1", Present: true}}); err == nil {
+		t.Fatal("expected update failure")
+	}
 	if len(api.deletedIDs) != 0 {
-		t.Errorf("deleted %v, want existing playlist preserved when update fails", api.deletedIDs)
+		t.Errorf("deleted in-place playlist %v", api.deletedIDs)
 	}
 }
 
@@ -180,5 +194,26 @@ func TestPlexCreatePlaylist_NoTracksAddedCleansUpEmptyPlaylist(t *testing.T) {
 	}
 	if plex.PlaylistID() != "" {
 		t.Errorf("PlaylistID = %q, want empty after cleanup", plex.PlaylistID())
+	}
+}
+
+func TestClientReplacePlaylist_RollbackFailureRestoresOldID(t *testing.T) {
+	api := &replaceStubAPI{oldID: "old", newID: "new", updateErr: errors.New("update failed"), deleteErr: errors.New("delete failed")}
+	err := newStubClient(api).ReplacePlaylist([]*models.Track{{ID: "1", Present: true}})
+	if !errors.Is(err, api.updateErr) || !errors.Is(err, api.deleteErr) {
+		t.Errorf("want both update and rollback errors, got %v", err)
+	}
+	if api.PlaylistID() != api.oldID || !reflect.DeepEqual(api.deletedIDs, []string{"new"}) {
+		t.Errorf("active ID = %q, attempted deletes = %v", api.PlaylistID(), api.deletedIDs)
+	}
+}
+
+func TestClientReplacePlaylist_NoRollbackWhenOldIDUnknown(t *testing.T) {
+	api := &replaceStubAPI{searchErr: errors.New("lookup failed"), newID: "possibly-existing", updateErr: errors.New("update failed")}
+	if err := newStubClient(api).ReplacePlaylist([]*models.Track{{ID: "1", Present: true}}); err == nil {
+		t.Fatal("expected update failure")
+	}
+	if len(api.deletedIDs) != 0 {
+		t.Errorf("deleted unverified playlist %v", api.deletedIDs)
 	}
 }
